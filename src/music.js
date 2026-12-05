@@ -31,9 +31,17 @@ export const MUSIC_PRESETS=moods.flatMap(([name,scale,bpm,wave,lead])=>[0,1,2,3]
  name:`${name} ${['I','II','III','IV'][variation]}`,lyric:hooks[name],scale,bpm:bpm+variation*3,wave,lead,root:roots[(moods.findIndex(m=>m[0]===name)+variation*2)%roots.length],variation
 })))
 
-export function createMusic(){
+// A SomaFM .pls playlist names its live stream on the first line: File1=https://...
+export function firstPlsStream(text){
+  const match=String(text).match(/^File1=(.+)$/m)
+  return match?match[1].trim():null
+}
+
+export function createMusic({source:firstSource='somafm'}={}){
  let ctx,master,limiter,enabled=false,volume=1,index=Math.floor(Math.random()*MUSIC_PRESETS.length),timer,step=0
  let stream=null,streamSource=null,streamGain=null,loading=false,remoteTitle='',remoteCredit='',remoteCreator='',remoteLicense='',lastCreator='',duckTimer
+ // SomaFM is the default source: a random station, with its artist and song shown as they change. Openverse is the fallback.
+ let source=firstSource,somaChannels=null,somaTimer=null,somaActive=false,somaStation=null,lastStation=''
  const played=[],playedSet=new Set();let searchBag=[]
  const listeners=new Set()
  // Jamendo's music collection provides actual tracks; general Openverse audio
@@ -132,6 +140,7 @@ export function createMusic(){
  const stopSynth=()=>{clearTimeout(timer);timer=null;if(ctx)master.gain.linearRampToValueAtTime(.0001,ctx.currentTime+.12)}
  const stop=()=>{
   clearTimeout(retryTimer);retryTimer=null;abortWait?.abort();abortWait=null
+  clearInterval(somaTimer);somaActive=false
   stopSynth()
   if(stream){
    const old=stream;stream=null
@@ -152,6 +161,7 @@ export function createMusic(){
  }
  const playTrack=track=>{
   if(!enabled||!track)return
+  clearInterval(somaTimer);somaActive=false
   // One of this function's two callers (a queue already holding a fetched
   // track) sits outside startRadio()'s try/catch, so a synchronous failure
   // here -- disabled media, a locked-down CSP -- has to be handled locally
@@ -162,20 +172,71 @@ export function createMusic(){
    // this before src lets supported browsers feed the track through the gain
    // node; if a particular host does not allow it, the normal media fallback
    // below remains available.
-   audio.crossOrigin='anonymous';audio.src=track.url;stream=audio;audio.volume=Math.min(1,volume);audio.preload='auto'
-   if(attachStreamGain(audio))audio.volume=1
+   audio.src=track.url;stream=audio;audio.volume=Math.min(1,volume);audio.preload='auto'
+   // SomaFM streams are not sent with CORS headers the browser needs for Web Audio, so they play directly at the element's volume.
+   if(!track.soma){audio.crossOrigin='anonymous';if(attachStreamGain(audio))audio.volume=1}
    remember(track)
-   remoteTitle=track.title||'Pool Masters Radio';remoteCreator=track.creator||'Unknown artist';remoteLicense=`CC ${track.license?.toUpperCase()}`;remoteCredit=`${remoteCreator} · ${remoteLicense}`
+   remoteTitle=track.title||'Pool Masters Radio';remoteCreator=track.creator||'Unknown artist';remoteLicense=track.label||`CC ${track.license?.toUpperCase()}`;remoteCredit=`${remoteCreator} · ${remoteLicense}`
    listeners.forEach(listener=>listener({title:remoteTitle,creator:remoteCreator,license:remoteLicense,url:track.foreign_landing_url||track.url}))
+   // A failed SomaFM station waits a few seconds before the next one, so an unreachable service is not retried in a tight loop.
    audio.onended=()=>{if(stream!==audio||!enabled)return;stream=null;startRadio()}
-   audio.onerror=()=>{if(stream!==audio||!enabled)return;stream=null;startRadio()}
+   audio.onerror=()=>{if(stream!==audio||!enabled)return;stream=null;if(track.soma)setTimeout(()=>{if(enabled&&!stream)startRadio()},3000);else startRadio()}
    audio.play().catch(err=>{if(stream!==audio)return;stream=null;if(err?.name==='NotAllowedError')playAfterGesture(track);else startSynth()})
   }catch{stream=null;startSynth()}
  }
+ const SOMA_CHANNELS='https://somafm.com/channels.json'
+ const loadSomaChannels=async()=>{
+  if(somaChannels)return somaChannels
+  const response=await fetch(SOMA_CHANNELS)
+  if(!response.ok)throw new Error('SomaFM channel list unavailable')
+  const data=await response.json()
+  const list=(data.channels||[]).map(c=>{const mp3=(c.playlists||[]).find(p=>p.format==='mp3')||c.playlists?.[0];return mp3?{id:c.id,title:c.title,playlist:mp3.url,page:`https://somafm.com/${c.id}/`}:null}).filter(Boolean)
+  if(!list.length)throw new Error('SomaFM has no channels')
+  somaChannels=list
+  return list
+ }
+ const somaStreamUrl=async playlist=>{
+  const response=await fetch(playlist)
+  if(!response.ok)throw new Error('SomaFM playlist unavailable')
+  const url=firstPlsStream(await response.text())
+  if(!url)throw new Error('SomaFM playlist has no stream')
+  return url
+ }
+ const somaNowPlaying=async station=>{
+  const response=await fetch(`https://somafm.com/songs/${station.id}.json`)
+  if(!response.ok)return null
+  return (await response.json()).songs?.[0]||null
+ }
+ const announce=(title,creator,label,url)=>{
+  remoteTitle=title;remoteCreator=creator;remoteLicense=label;remoteCredit=`${creator} · ${label}`
+  listeners.forEach(listener=>listener({title,creator,license:label,url}))
+ }
+ // The song feed is read every 30 seconds, so the page shows the artist and song that are playing now.
+ const followSong=station=>{
+  clearInterval(somaTimer);somaActive=true
+  const refresh=async()=>{
+   if(!somaActive||somaStation!==station||!stream)return
+   const song=await somaNowPlaying(station).catch(()=>null)
+   if(song?.title&&(song.title!==remoteTitle||song.artist!==remoteCreator)&&somaActive&&somaStation===station)announce(song.title,song.artist||'SomaFM',"SomaFM",station.page)
+  }
+  refresh()
+  somaTimer=setInterval(refresh,30000)
+ }
+ const startSoma=async()=>{
+  const channels=await loadSomaChannels()
+  const choices=channels.filter(c=>c.id!==lastStation)
+  const station=shuffled(choices.length?choices:channels)[0]
+  const url=await somaStreamUrl(station.playlist)
+  lastStation=station.id;somaStation=station
+  playTrack({url,title:station.title,creator:'SomaFM',license:'soma',label:'SomaFM',foreign_landing_url:station.page,soma:true})
+  followSong(station)
+ }
+
  async function startRadio(){
   if(!enabled||stream||loading)return
   loading=true
   try{
+   if(source==='somafm'){try{await startSoma();return}catch{/* SomaFM unreachable: use the Openverse catalogue below */}}
    // A different genre each time, and a random page of it, so the catalogue is a few
    // thousand tracks rather than the first twenty of a dozen searches. An empty or
    // failed page is retried on another genre before giving up.
@@ -211,7 +272,7 @@ export function createMusic(){
    duckTimer=setTimeout(()=>{setStreamVolume(volume);if(ctx)master.gain.linearRampToValueAtTime(volume,ctx.currentTime+.12)},ms)
   },
   resume(){if(enabled)startRadio()},
-  shuffle(){index=(index+1+Math.floor(Math.random()*(MUSIC_PRESETS.length-1)))%MUSIC_PRESETS.length;step=0;remoteTitle='';remoteCredit='';remoteCreator='';remoteLicense='';if(enabled){stop();startRadio()}return current().name},
+  shuffle(){if(source==='somafm'){remoteTitle='';remoteCredit='';remoteCreator='';remoteLicense='';if(enabled){stop();startRadio()}return 'a random SomaFM station'}index=(index+1+Math.floor(Math.random()*(MUSIC_PRESETS.length-1)))%MUSIC_PRESETS.length;step=0;remoteTitle='';remoteCredit='';remoteCreator='';remoteLicense='';if(enabled){stop();startRadio()}return current().name},
   destroy(){enabled=false;stop();ctx?.close().catch(()=>{})}
  }
 }
