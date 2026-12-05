@@ -33,7 +33,7 @@ test('when Jamendo/Openverse is unreachable, the radio falls back to the synth i
  globalThis.window={AudioContext:fakeAudioContextClass()}
  globalThis.fetch=()=>Promise.reject(new Error('network down'))
  try{
-  const m=createMusic({source:'openverse'})
+  const m=createMusic()
   assert.doesNotThrow(()=>m.setEnabled(true))
   await tick()
   assert.equal(m.enabled,true,'should still report enabled -- the failure is invisible to the caller')
@@ -46,7 +46,7 @@ test('when the browser refuses to construct an Audio element for a fetched track
  globalThis.fetch=()=>Promise.resolve({json:async()=>({results:[{source:'jamendo',url:'https://example.test/track.mp3',duration:120000,license:'by',title:'Test Track',creator:'Someone',foreign_landing_url:'https://example.test/track'}]})})
  globalThis.Audio=class{constructor(){throw new Error('media playback disabled')}}
  try{
-  const m=createMusic({source:'openverse'})
+  const m=createMusic()
   assert.doesNotThrow(()=>m.setEnabled(true))
   await tick()
  }finally{globalThis.window=realWindow;globalThis.fetch=realFetch;globalThis.Audio=realAudio}
@@ -62,7 +62,7 @@ test('a failed request is retried on another genre before the radio gives up on 
  let made=0
  globalThis.Audio=class{constructor(){made++;this.volume=1}play(){return Promise.resolve()}pause(){}removeAttribute(){}load(){}}
  try{
-  const m=createMusic({source:'openverse'});m.setEnabled(true);await tick(40);m.setEnabled(false)
+  const m=createMusic();m.setEnabled(true);await tick(40);m.setEnabled(false)
   assert.equal(urls.length,3,'two failures, then a success')
   assert.equal(new Set(urls.map(u=>new URL(u).searchParams.get('q'))).size,3,'each attempt used a different genre')
   assert.equal(made,1,'and the real track played')
@@ -78,7 +78,7 @@ test('a browser that blocks autoplay gets the real song on the first touch, not 
  const handlers={}
  globalThis.addEventListener=(type,fn)=>{handlers[type]=fn}
  try{
-  const m=createMusic({source:'openverse'});m.setEnabled(true);await tick(40)
+  const m=createMusic();m.setEnabled(true);await tick(40)
   assert.equal(made,1);assert.ok(handlers.pointerdown,'waiting for a touch')
   blocked=false;handlers.pointerdown();await tick()
   assert.equal(made,2,'played once the player touched the page')
@@ -97,7 +97,7 @@ test('each song comes from a fresh genre: the radio never plays out the rest of 
  const audios=[]
  globalThis.Audio=class{constructor(src){this.src=src;this.volume=1;audios.push(this)}play(){return Promise.resolve()}pause(){}removeAttribute(){}load(){}}
  try{
-  const m=createMusic({source:'openverse'});m.setEnabled(true);await tick(30)
+  const m=createMusic();m.setEnabled(true);await tick(30)
   for(let i=0;i<7;i++){audios.at(-1).onended();await tick(30)}
   m.setEnabled(false)
   assert.equal(audios.length,8,'eight songs played')
@@ -116,7 +116,7 @@ test('the same artist is not played twice in a row when the page offers anyone e
  const audios=[]
  globalThis.Audio=class{constructor(src){this.src=src;this.volume=1;audios.push(this)}play(){return Promise.resolve()}pause(){}removeAttribute(){}load(){}}
  try{
-  const m=createMusic({source:'openverse'});m.setEnabled(true);await tick(30)
+  const m=createMusic();m.setEnabled(true);await tick(30)
   for(let i=0;i<12;i++){audios.at(-1).onended();await tick(30)}
   m.setEnabled(false)
   const artists=audios.map(a=>creators[a.src])
@@ -131,15 +131,15 @@ test('the volume slider is only offered when the device honours it, and always o
  // an iPhone: the element takes any value and reports the device level
  globalThis.Audio=class{constructor(){this._v=1}get volume(){return this._v}set volume(_v){/* ignored */}play(){return Promise.resolve()}pause(){}removeAttribute(){}load(){}}
  try{
-  const m=createMusic({source:'openverse'});assert.equal(m.volumeAdjustable,true,'nothing playing: nothing to say')
+  const m=createMusic();assert.equal(m.volumeAdjustable,true,'nothing playing: nothing to say')
   m.setEnabled(true);await tick(30)
   assert.equal(m.volumeAdjustable,false,'a real song on a phone that ignores element volume')
   m.setEnabled(false)
   globalThis.Audio=class{constructor(){this.volume=1}play(){return Promise.resolve()}pause(){}removeAttribute(){}load(){}}
-  const n=createMusic({source:'openverse'});n.setEnabled(true);await tick(30);assert.equal(n.volumeAdjustable,true,'a browser that honours it');n.setVolume(.4);n.setEnabled(false)
+  const n=createMusic();n.setEnabled(true);await tick(30);assert.equal(n.volumeAdjustable,true,'a browser that honours it');n.setVolume(.4);n.setEnabled(false)
   globalThis.fetch=()=>Promise.reject(new Error('offline'))
   globalThis.Audio=class{constructor(){this._v=1}get volume(){return this._v}set volume(_v){}}
-  const s=createMusic({source:'openverse'});s.setEnabled(true);await tick(30);assert.equal(s.volumeAdjustable,true,'the synth is adjustable through Web Audio, whatever the element does');s.setEnabled(false)
+  const s=createMusic();s.setEnabled(true);await tick(30);assert.equal(s.volumeAdjustable,true,'the synth is adjustable through Web Audio, whatever the element does');s.setEnabled(false)
  }finally{globalThis.window=realWindow;globalThis.fetch=realFetch;globalThis.Audio=realAudio}
 })
 
@@ -151,7 +151,7 @@ test('a stream routed through Web Audio keeps the volume slider on devices that 
  globalThis.fetch=()=>Promise.resolve({ok:true,json:async()=>({results:[oneTrack]})})
  globalThis.Audio=class{constructor(){this._v=1}get volume(){return this._v}set volume(_v){/* iOS-style ignored setter */}play(){return Promise.resolve()}pause(){}removeAttribute(){}load(){}}
  try{
-  const m=createMusic({source:'openverse'});m.setEnabled(true);await tick(30)
+  const m=createMusic();m.setEnabled(true);await tick(30)
   assert.equal(m.volumeAdjustable,true,'the graph gain, not the ignored element property, controls this stream')
   m.setVolume(.35);assert.equal(m.volume,.35)
   m.setEnabled(false)
@@ -165,7 +165,7 @@ test('a stream routed through Web Audio leaves the native element at full level 
  const audios=[]
  globalThis.Audio=class{constructor(){this.volume=1;audios.push(this)}play(){return Promise.resolve()}pause(){}removeAttribute(){}load(){}}
  try{
-  const m=createMusic({source:'openverse'});m.setEnabled(true);await tick(30);m.setVolume(.42)
+  const m=createMusic();m.setEnabled(true);await tick(30);m.setVolume(.42)
   assert.equal(audios[0].volume,1,'the graph is the single volume control when it is attached')
   m.setEnabled(false)
  }finally{globalThis.window=realWindow;globalThis.fetch=realFetch;globalThis.Audio=realAudio}
